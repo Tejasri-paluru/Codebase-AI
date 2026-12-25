@@ -1,10 +1,58 @@
-# Codebase AI — Documentation
+<div align="center">
 
-Codebase AI is a full stack portfolio application that lets developers upload a source code ZIP archive or connect a public GitHub repository, build a local semantic vector index, and ask natural language questions grounded strictly in retrieved source code with exact file paths and line numbers.
+# Codebase AI
 
-## Overview
+### AI-Powered Codebase Analysis Platform
 
-Modern repositories span dozens of modules across backend routes, authentication middleware, configuration, and UI components. Codebase AI indexes source code using **Sentence Transformers** (`all-MiniLM-L6-v2`) and **FAISS CPU** (`IndexFlatIP` with L2 normalization for cosine similarity, plus an automatic exact NumPy inner product fallback if native FAISS libraries are unavailable). For each question, hybrid relevance reranking selects matching chunks and sends only that bounded context to **Gemini Flash** through the official **Google Gen AI Python SDK** (`google-genai`).
+Upload a source code ZIP archive or connect a public GitHub repository, build a local semantic vector index, and ask grounded natural language questions backed by exact file paths and line numbers.
+
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-codebase--ai--lemon.vercel.app-FF7A59?style=for-the-badge&logo=vercel&logoColor=white)](https://codebase-ai-lemon.vercel.app/)
+[![GitHub Repository](https://img.shields.io/badge/GitHub-Tejasri--paluru%2FCodebase--AI-2B0B14?style=for-the-badge&logo=github&logoColor=FFF5EE)](https://github.com/Tejasri-paluru/Codebase-AI)
+
+![React](https://img.shields.io/badge/React-18-3B101D?style=flat-square&logo=react&logoColor=FFE4D4)
+![Vite](https://img.shields.io/badge/Vite-6-3B101D?style=flat-square&logo=vite&logoColor=FFE4D4)
+![Tailwind CSS](https://img.shields.io/badge/Tailwind%20CSS-v4-3B101D?style=flat-square&logo=tailwindcss&logoColor=FFE4D4)
+![FastAPI](https://img.shields.io/badge/FastAPI-Python%203.11+-E06642?style=flat-square&logo=fastapi&logoColor=white)
+![Gemini](https://img.shields.io/badge/Google%20Gen%20AI-Gemini%20Flash-C87D55?style=flat-square&logo=google&logoColor=white)
+![FAISS](https://img.shields.io/badge/Vector%20Search-FAISS%20%2F%20NumPy-2B0B14?style=flat-square)
+
+[**Live Demo**](https://codebase-ai-lemon.vercel.app/) · [**GitHub**](https://github.com/Tejasri-paluru/Codebase-AI) · [Features](#key-features) · [Architecture](#architecture) · [Setup](#local-development-setup) · [Deployment](#production-deployment-render--vercel) · [API](#rest-api-overview)
+
+</div>
+
+---
+
+## Introduction
+
+Reading an unfamiliar repository often means jumping across dozens of routes, services, configuration files, and tests just to trace one flow. **Codebase AI** solves this with a focused Retrieval Augmented Generation (RAG) workflow:
+
+1. **Ingest safely** via `.zip` upload or public HTTPS GitHub URL without ever executing repository code.
+2. **Embed and index locally** using `all-MiniLM-L6-v2` and cosine similarity over `FAISS` (`IndexFlatIP`, with an exact NumPy inner product fallback).
+3. **Answer strictly from retrieved source** using the official `google-genai` SDK and clickable `filename · Lines X–Y` citations that open the exact snippet beside the conversation.
+
+---
+
+## Quick Links
+
+| Resource | URL |
+|---|---|
+| **Live Demo (Frontend)** | [https://codebase-ai-lemon.vercel.app/](https://codebase-ai-lemon.vercel.app/) |
+| **GitHub Repository** | [https://github.com/Tejasri-paluru/Codebase-AI](https://github.com/Tejasri-paluru/Codebase-AI) |
+
+---
+
+## Key Features
+
+- **Dual repository ingestion:** Upload `.zip` source code archives or paste public `https://github.com/owner/repository` URLs with optional branch selection.
+- **Line accurate overlapping chunks:** Splits source files into overlapping windows (`80` lines default, `20` line overlap) preserving exact 1 indexed start and end lines.
+- **Hybrid semantic retrieval & reranking:** Combines normalized dense cosine similarity (`all-MiniLM-L6-v2`) with lexical signals for explicit filenames, test queries, and overview/manifest questions.
+- **Grounded Gemini Flash Q&A:** Answers strictly from retrieved context, surfaces insufficient context warnings only when evidence is genuinely missing, sanitizes stray HTML/SVG or score artifacts outside code blocks, and retries once with `gemini-3.5-flash-lite` on transient `503`/`504` errors.
+- **Clickable citations & source preview:** Renders clean `filename · Lines X–Y` badges that highlight and display the exact corresponding snippet inside the side preview panel or jump straight into the File Explorer.
+- **Project insights:** Computes real language breakdowns, file counts, line totals, largest files, and top level directory structures alongside a Gemini generated architecture summary.
+- **Broad language support:** Python, Java, JavaScript, JSX, TypeScript, TSX, HTML, CSS, JSON, XML, SQL, Markdown, YAML, properties, C, C++, C#, Go, and PHP.
+- **Warm burgundy & blush glassmorphism UI:** Soft blush pink landing canvas framing a deep burgundy glass hero, glowing coral/copper/amber lighting accents, cream primary buttons with burgundy text, deep wine espresso code viewer, Framer Motion transitions, skeleton loaders, empty states, and inline error banners.
+
+---
 
 ## Architecture
 
@@ -23,24 +71,45 @@ flowchart LR
     I -->|Grounded Markdown + Citations| A
 ```
 
-## Key Features
+---
 
-- **Dual repository ingestion:** Upload `.zip` source code archives or paste public `https://github.com/owner/repository` URLs with optional branch selection.
-- **Strict security hardening:** Validates HTTPS GitHub URLs, rejects private IPs and credentials, prevents zip slip and path traversal, enforces archive/file size limits, uses clone timeouts, never executes repository code, and skips secrets (`.env`, `.pem`, `.key`, credential files) and dependency folders (`node_modules`, `.venv`, `.git`, `dist`, `build`, `__pycache__`).
-- **Broad language support:** Indexes Python, Java, JavaScript, JSX, TypeScript, TSX, HTML, CSS, JSON, XML, SQL, Markdown, YAML, properties, C, C++, C#, Go, and PHP.
-- **Line accurate overlapping chunks:** Splits files into overlapping windows (`80` lines default, `20` line overlap) preserving exact 1 indexed start and end lines.
-- **Vector indexing with safe fallback:** Saves `index.faiss` (when native `faiss-cpu` loads), portable `vectors.npy`, `chunks.json`, `files.json`, and filtered source snapshots under `backend/data/`. If OS policy blocks `_swigfaiss`, `VectorStore` automatically runs mathematically identical L2 normalized NumPy inner product search.
-- **Grounded Gemini Q&A:** Uses hybrid dense + lexical reranking, accurate insufficient context detection, clean clickable `filename · Lines X–Y` source badges that open the exact snippet in the preview panel, and automatic single retry fallback to `gemini-3.5-flash-lite` on transient `503`/`504` errors.
-- **Warm burgundy & blush glassmorphism UI:** Built with React 18, Vite 6, Tailwind CSS v4, Framer Motion, Phosphor Icons, Geist and Geist Mono typography, soft blush pink landing canvas framing a deep burgundy glass hero, coral/copper/amber lighting accents, cream primary buttons, deep wine espresso code viewer, skeleton loaders, empty states, and inline error banners.
+## Screenshots
+
+> Actual screenshots have not been added to the repository yet. Capture them from the [Live Demo](https://codebase-ai-lemon.vercel.app/) or local build and place them under `docs/screenshots/`.
+
+| View | Preview | What to Capture |
+|---|---|---|
+| **Landing Page Hero** | *Placeholder — add `docs/screenshots/landing-hero.png`* | `1440×900` blush pink canvas, deep burgundy glass hero, cream to peach gradient headline, and abstract copper/glass visual |
+| **Tagline Reveal** | *Placeholder — add `docs/screenshots/tagline-reveal.png`* | Mid page burgundy reveal band with scroll illuminated ivory typography |
+| **Repository Analyzer** | *Placeholder — add `docs/screenshots/analyzer.png`* | ZIP upload dropzone or live GitHub indexing progress bar |
+| **AI Chat Workspace** | *Placeholder — add `docs/screenshots/chat-workspace.png`* | Grounded Markdown answer with clickable `filename · Lines X–Y` badges and espresso wine snippet preview |
+| **Project Insights** | *Placeholder — add `docs/screenshots/insights.png`* | Computed language bars, largest files, and Gemini architecture summary |
+| **Mobile Responsive View** | *Placeholder — add `docs/screenshots/mobile-view.png`* | `390px` mobile navigation drawer and responsive workspace layout |
+
+---
 
 ## Tech Stack
 
 | Layer | Technologies |
 |---|---|
-| Frontend | React 18, Vite 6, JavaScript, Tailwind CSS v4, Framer Motion, Phosphor Icons, React Markdown, React Syntax Highlighter |
-| Backend | Python 3.11+ (pinned `3.11.11` for Render; also verified on `3.13.6`), FastAPI, Uvicorn, Pydantic v2, Pydantic Settings, python-dotenv, GitPython |
-| AI & Retrieval | Official Google Gen AI Python SDK (`google-genai`), Gemini Flash (`GEMINI_MODEL`), Sentence Transformers (`all-MiniLM-L6-v2`), CPU PyTorch, FAISS CPU (with exact NumPy IP fallback) |
-| Testing | pytest, FastAPI TestClient, Vite production build |
+| **Frontend** | React 18, Vite 6, JavaScript, Tailwind CSS v4, Framer Motion, Phosphor Icons, React Markdown, React Syntax Highlighter |
+| **Backend** | Python 3.11+ (pinned `3.11.11` for Render; also verified on `3.13.6`), FastAPI, Uvicorn, Pydantic v2, Pydantic Settings, python-dotenv, GitPython |
+| **AI & Retrieval** | Official Google Gen AI Python SDK (`google-genai`), Gemini Flash (`GEMINI_MODEL`), Sentence Transformers (`all-MiniLM-L6-v2`), CPU PyTorch, FAISS CPU (with exact NumPy IP fallback) |
+| **Testing** | pytest, FastAPI TestClient, Vite production build |
+| **Hosting** | Vercel (frontend SPA), Render (FastAPI backend web service) |
+
+---
+
+## Security & Filtering
+
+- **Backend only credentials:** `GEMINI_API_KEY` stays strictly in backend environment variables (`backend/.env` locally or hosting dashboard) and is never exposed to the browser or committed to Git.
+- **GitHub URL hardening:** Accepts only public HTTPS `github.com` URLs; rejects credentials, private/loopback IP addresses, non-443 ports, and unsafe branch names.
+- **Safe ZIP & file handling:** Enforces archive size, uncompressed total size, entry count, and single file size limits; blocks zip slip, symlinks, and path traversal on every file read.
+- **Zero code execution:** Uploaded archives and shallow cloned repositories are read strictly as plain text. No scripts, builds, or binaries are ever executed.
+- **Exclusion rules:** Automatically skips `.git`, `node_modules`, `venv`, `.venv`, `build`, `dist`, `__pycache__`, lock files, minified bundles, binary files, `.env` files, private keys, and credential files.
+- **Vector backend resilience:** Saves `index.faiss` (when native `faiss-cpu` loads), portable `vectors.npy`, `chunks.json`, `files.json`, and filtered snapshots under `backend/data/`. If OS policy blocks `_swigfaiss`, `VectorStore` falls back transparently to mathematically identical L2 normalized NumPy inner product search.
+
+---
 
 ## Local Development Setup
 
@@ -50,7 +119,7 @@ flowchart LR
 Copy-Item .env.example backend\.env
 ```
 
-Open `backend\.env` and set your real API key:
+Open `backend\.env` and add your Gemini API key:
 
 ```env
 GEMINI_API_KEY=your_actual_gemini_api_key
@@ -80,7 +149,7 @@ Start the FastAPI server:
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-Interactive API documentation is served at `http://127.0.0.1:8000/docs`.
+Interactive API documentation is available at `http://127.0.0.1:8000/docs`.
 
 ### 3. Frontend setup
 
@@ -94,7 +163,7 @@ npm run dev
 
 Open `http://localhost:5173`. Leave `VITE_API_BASE_URL` unset locally so Vite proxies `/api` requests automatically to `http://127.0.0.1:8000`.
 
-### 4. Production build & backend tests
+### 4. Production build & tests
 
 ```powershell
 cd frontend
@@ -106,48 +175,54 @@ cd backend
 .venv\Scripts\python.exe -m pytest -v
 ```
 
+---
+
 ## Production Deployment (Render + Vercel)
 
 ### Backend on Render (Web Service)
 
-- **Root Directory:** `backend`
-- **Python Version:** Pinned to `3.11.11` via `backend/.python-version`
-- **Build Command:**
-  ```bash
-  pip install --upgrade pip && pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
-  ```
-- **Start Command:**
-  ```bash
-  uvicorn app.main:app --host 0.0.0.0 --port $PORT
-  ```
-- **Health Check Path:** `/api/health`
-- **Environment Variables:**
-  - `GEMINI_API_KEY` — Your Gemini API key from Google AI Studio (keep secret).
-  - `GEMINI_MODEL` — `gemini-3.5-flash-lite` (recommended for fast, reliable responses) or `gemini-3.8-flash`.
-  - `EMBEDDING_MODEL` — `all-MiniLM-L6-v2`
-  - `CORS_ORIGINS` — Exact Vercel production origin with no trailing slash (for example `https://your-app.vercel.app`).
-  - `CORS_ORIGIN_REGEX` — *(Optional)* Regex for Vercel preview deployments (for example `^https://codebase-ai.*\.vercel\.app$`).
-  - `DATA_DIR` — `./data`
-  - `MAX_ZIP_SIZE_MB` — `20` *(recommended for Render Free 512 MB RAM)*
-  - `MAX_REPO_SIZE_MB` — `40`
-  - `MAX_FILES` — `1000`
+| Setting | Value |
+|---|---|
+| **Root Directory** | `backend` |
+| **Python Version** | `3.11.11` (pinned via `backend/.python-version`) |
+| **Build Command** | `pip install --upgrade pip && pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt` |
+| **Start Command** | `uvicorn app.main:app --host 0.0.0.0 --port $PORT` |
+| **Health Check Path** | `/api/health` |
+
+**Render Environment Variables:**
+
+- `GEMINI_API_KEY` — Your Gemini API key from Google AI Studio (keep secret).
+- `GEMINI_MODEL` — `gemini-3.5-flash-lite` (recommended for fast, reliable responses) or `gemini-3.8-flash`.
+- `EMBEDDING_MODEL` — `all-MiniLM-L6-v2`
+- `CORS_ORIGINS` — Exact Vercel production origin without a trailing slash (for example `https://codebase-ai-lemon.vercel.app`).
+- `CORS_ORIGIN_REGEX` — *(Optional)* Regex for Vercel preview deployments (for example `^https://codebase-ai.*\.vercel\.app$`).
+- `DATA_DIR` — `./data`
+- `MAX_ZIP_SIZE_MB` — `20` *(recommended for Render Free 512 MB RAM)*
+- `MAX_REPO_SIZE_MB` — `40`
+- `MAX_FILES` — `1000`
 
 ### Frontend on Vercel
 
-- **Root Directory:** `frontend`
-- **Framework Preset:** Vite
-- **Build Command:** `npm run build`
-- **Output Directory:** `dist`
-- **SPA Routing:** Configured via `frontend/vercel.json` so refreshing `/dashboard`, `/analyzer`, `/explorer`, `/chat`, or `/insights` resolves to `/index.html`.
-- **Environment Variable:**
-  - `VITE_API_BASE_URL` — `https://<your-render-service>.onrender.com/api` (normalized automatically whether or not `/api` or a trailing slash is included).
+| Setting | Value |
+|---|---|
+| **Root Directory** | `frontend` |
+| **Framework Preset** | Vite |
+| **Build Command** | `npm run build` |
+| **Output Directory** | `dist` |
+| **SPA Routing** | Configured via `frontend/vercel.json` so refreshing `/dashboard`, `/analyzer`, `/explorer`, `/chat`, or `/insights` resolves to `/index.html` |
+
+**Vercel Environment Variable:**
+
+- `VITE_API_BASE_URL` — `https://<your-render-service>.onrender.com/api` (normalized automatically whether or not `/api` or a trailing slash is included).
 
 ### Render Free-Tier Limitations
 
-- **Ephemeral filesystem:** Render Free Web Services wipe `backend/data/` on every sleep/restart/redeploy. All uploaded repositories and generated indexes are temporary on the free tier and must be reindexed after a restart. Persistent storage on Render requires a paid Persistent Disk add-on.
+- **Ephemeral filesystem:** Render Free Web Services wipe `backend/data/` on every sleep, restart, or redeploy. Uploaded repositories and generated indexes are temporary on the free tier and must be reindexed after a restart. Persistent storage on Render requires a paid Persistent Disk add-on.
 - **Cold-start sleep:** Free services spin down after roughly 15 minutes of inactivity and take ~30–60 seconds to wake on the next request.
 - **512 MB RAM ceiling:** Running FastAPI, CPU PyTorch, `all-MiniLM-L6-v2`, and FAISS/NumPy together sits close to Render Free's 512 MB memory limit. Small and medium repositories fit best; indexing very large repos may trigger out-of-memory restarts.
-- **First embedding download:** `all-MiniLM-L6-v2` downloads from Hugging Face (~90 MB) on the first indexing/query request after a cold boot.
+- **First embedding download:** `all-MiniLM-L6-v2` downloads from Hugging Face (~90 MB) on the first indexing or query request after a cold boot.
+
+---
 
 ## REST API Overview
 
@@ -166,16 +241,7 @@ cd backend
 | `DELETE` | `/api/repositories/{id}` | Remove a single repository index, metadata, and source snapshot |
 | `DELETE` | `/api/repositories` | Clear all locally indexed repositories |
 
-## Screenshots Guidance
-
-To capture clean portfolio screenshots for GitHub:
-
-1. **Landing page hero (`/`):** Capture at `1440x900` showing the blush pink outer canvas, deep burgundy hero card, cream/peach gradient headline, and abstract copper/glass visual.
-2. **Tagline reveal section:** Scroll to the mid page burgundy reveal band so words illuminate cleanly in warm ivory.
-3. **Repository analyzer (`/analyzer`):** Show a ZIP upload or live GitHub indexing progress bar.
-4. **AI chat workspace (`/chat`):** Ask a question and click a `filename · Lines X–Y` source badge so the espresso wine preview panel displays exact lines.
-5. **Project insights (`/insights`):** Capture computed language bars, largest files, and the Gemini architecture summary.
-6. **Mobile view:** Capture landing navigation and workspace sidebar at `390px` width.
+---
 
 ## Current Limitations
 
