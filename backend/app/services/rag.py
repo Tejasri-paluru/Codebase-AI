@@ -281,6 +281,63 @@ class RAGService:
 
         return "\n".join(sections)
 
+    def _generate_with_fallback(
+        self,
+        prompt: str,
+        temperature: float = 0.2,
+    ) -> tuple[str, str]:
+        """Call the configured Gemini model with one fallback retry on transient 503/504/timeout."""
+        client = self._create_client()
+        primary_model = self.settings.gemini_model.strip() or "gemini-3.8-flash"
+        candidate_models = [primary_model]
+        if primary_model != "gemini-3.5-flash-lite":
+            candidate_models.append("gemini-3.5-flash-lite")
+
+        last_exc: Exception | None = None
+        for idx, candidate in enumerate(candidate_models):
+            try:
+                response = client.models.generate_content(
+                    model=candidate,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        system_instruction=SYSTEM_INSTRUCTION,
+                        temperature=temperature,
+                    ),
+                )
+                text = sanitize_answer_text((response.text or "").strip())
+                if not text:
+                    raise ExternalServiceError("Gemini returned an empty response.")
+                return text, candidate
+            except ExternalServiceError:
+                raise
+            except Exception as exc:
+                last_exc = exc
+                err_text = str(exc).upper()
+                is_transient = (
+                    "503" in err_text
+                    or "504" in err_text
+                    or "UNAVAILABLE" in err_text
+                    or "DEADLINE_EXCEEDED" in err_text
+                    or "TIMEOUT" in err_text
+                    or "TIMED OUT" in err_text
+                )
+                if idx + 1 < len(candidate_models) and is_transient:
+                    logger.warning(
+                        "Primary Gemini model '%s' hit transient error (%s); retrying with '%s'.",
+                        candidate,
+                        exc,
+                        candidate_models[idx + 1],
+                    )
+                    continue
+                logger.exception("Gemini generation failed for model %s", candidate)
+                raise ExternalServiceError(
+                    f"Gemini API request failed using model '{candidate}': {exc}"
+                ) from exc
+
+        raise ExternalServiceError(
+            f"Gemini returned an empty response{f': {last_exc}' if last_exc else '.'}"
+        )
+
     def answer_question(
         self,
         repo_name: str,
@@ -316,57 +373,7 @@ class RAGService:
             "use clean Markdown headings and bullet points, and avoid mentioning similarity scores."
         )
 
-        client = self._create_client()
-        primary_model = self.settings.gemini_model.strip() or "gemini-3.8-flash"
-        candidate_models = [primary_model]
-        if primary_model != "gemini-3.5-flash-lite":
-            candidate_models.append("gemini-3.5-flash-lite")
-
-        answer_text = ""
-        model = primary_model
-        last_exc: Exception | None = None
-        for idx, candidate in enumerate(candidate_models):
-            try:
-                response = client.models.generate_content(
-                    model=candidate,
-                    contents=user_prompt,
-                    config=types.GenerateContentConfig(
-                        system_instruction=SYSTEM_INSTRUCTION,
-                        temperature=0.2,
-                    ),
-                )
-                answer_text = sanitize_answer_text((response.text or "").strip())
-                model = candidate
-                break
-            except Exception as exc:
-                last_exc = exc
-                err_text = str(exc).upper()
-                is_transient = (
-                    "503" in err_text
-                    or "504" in err_text
-                    or "UNAVAILABLE" in err_text
-                    or "DEADLINE_EXCEEDED" in err_text
-                    or "TIMEOUT" in err_text
-                    or "TIMED OUT" in err_text
-                )
-                if idx + 1 < len(candidate_models) and is_transient:
-                    logger.warning(
-                        "Primary Gemini model '%s' hit transient error (%s); retrying with '%s'.",
-                        candidate,
-                        exc,
-                        candidate_models[idx + 1],
-                    )
-                    continue
-                logger.exception("Gemini generation failed for model %s", candidate)
-                raise ExternalServiceError(
-                    f"Gemini API request failed using model '{candidate}': {exc}"
-                ) from exc
-
-        if not answer_text:
-            raise ExternalServiceError(
-                f"Gemini returned an empty response{f': {last_exc}' if last_exc else '.'}"
-            )
-
+        answer_text, model = self._generate_with_fallback(user_prompt, temperature=0.2)
         insufficient = self.evaluate_context_sufficiency(answer_text, question, chunks)
         return answer_text, insufficient, model
 
@@ -385,8 +392,8 @@ class RAGService:
         deterministic = (
             f"**{repo_name}** contains {len(file_paths)} indexed source files across "
             f"{len(languages)} languages: {lang_lines or 'none detected'}.\n\n"
-            "Configure `GEMINI_API_KEY` inside `backend/.env` and click **Refresh summary** "
-            "to generate an AI architectural walkthrough from retrieved entry point snippets."
+            "Configure `GEMINI_API_KEY` inside your backend environment (`backend/.env` locally or your host dashboard) "
+            "and click **Refresh summary** to generate an AI architectural walkthrough from retrieved entry point snippets."
         )
 
         if not self.settings.gemini_configured:
@@ -407,19 +414,8 @@ class RAGService:
         )
 
         try:
-            client = self._create_client()
-            model = self.settings.gemini_model.strip() or "gemini-3.8-flash"
-            response = client.models.generate_content(
-                model=model,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    system_instruction=SYSTEM_INSTRUCTION,
-                    temperature=0.2,
-                ),
-            )
-            text = sanitize_answer_text((response.text or "").strip())
-            if text:
-                return text, f"gemini ({model})"
+            text, model = self._generate_with_fallback(prompt, temperature=0.2)
+            return text, f"gemini ({model})"
         except Exception as exc:
             logger.warning("Architecture summary Gemini call failed, using fallback: %s", exc)
 

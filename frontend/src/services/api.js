@@ -1,4 +1,11 @@
-const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api'
+function resolveApiBase() {
+  const raw = (import.meta.env.VITE_API_BASE_URL || '').trim()
+  if (!raw) return '/api'
+  const cleaned = raw.replace(/\/+$/, '')
+  return cleaned.endsWith('/api') ? cleaned : `${cleaned}/api`
+}
+
+const API_BASE = resolveApiBase()
 
 class ApiError extends Error {
   constructor(message, status, detail) {
@@ -24,7 +31,7 @@ async function request(path, options = {}) {
     })
   } catch (networkErr) {
     throw new ApiError(
-      'Unable to reach the backend server. Confirm the FastAPI service is running on port 8000.',
+      'Unable to reach the backend server. If the backend is hosted on a free tier, wait a moment for it to wake up and try again.',
       0,
       networkErr.message,
     )

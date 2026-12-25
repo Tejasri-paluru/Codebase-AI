@@ -189,7 +189,7 @@ export function ChatWorkspacePage({
             <div className="min-w-0">
               <p className="body-4 text-[#FFF5EE]">Gemini API key not configured</p>
               <p className="caption-4 text-[#F3D1B0]">
-                Set GEMINI_API_KEY inside backend/.env and restart the backend server to enable generated answers.
+                Configure GEMINI_API_KEY in your backend environment (backend/.env locally or your hosting dashboard) and restart the server to enable generated answers.
               </p>
             </div>
           </div>
