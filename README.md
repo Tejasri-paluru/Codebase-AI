@@ -75,16 +75,13 @@ flowchart LR
 
 ## Screenshots
 
-> Screenshots are in `docs/screenshots/`.
+### Landing Page Hero
 
-| View | Preview | What to Capture |
-|---|---|---|
-| **Landing Page Hero** | *Placeholder — add `docs/screenshots/landing-hero.png`* | `1440×900` blush pink canvas, deep burgundy glass hero, cream to peach gradient headline, and abstract copper/glass visual |
-| **Tagline Reveal** | *Placeholder — add `docs/screenshots/tagline-reveal.png`* | Mid page burgundy reveal band with scroll illuminated ivory typography |
-| **Repository Analyzer** | *Placeholder — add `docs/screenshots/analyzer.png`* | ZIP upload dropzone or live GitHub indexing progress bar |
-| **AI Chat Workspace** | *Placeholder — add `docs/screenshots/chat-workspace.png`* | Grounded Markdown answer with clickable `filename · Lines X–Y` badges and espresso wine snippet preview |
-| **Project Insights** | *Placeholder — add `docs/screenshots/insights.png`* | Computed language bars, largest files, and Gemini architecture summary |
-| **Mobile Responsive View** | *Placeholder — add `docs/screenshots/mobile-view.png`* | `390px` mobile navigation drawer and responsive workspace layout |
+![Codebase AI landing page hero](docs/screenshots/Landing-hero.png)
+
+*Floating burgundy glass navigation, soft blush pink outer canvas, deep burgundy hero card with cream to peach gradient typography, primary **Analyze Your Repository** and **Explore Features** actions, and an abstract copper glass orb with floating citation cards.*
+
+> Additional screenshots (Repository Analyzer, AI Chat Workspace, Project Insights, and Mobile view) can be added to `docs/screenshots/` and embedded here as they are captured.
 
 ---
 
