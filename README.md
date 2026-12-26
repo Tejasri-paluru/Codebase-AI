@@ -75,7 +75,7 @@ flowchart LR
 
 ## Screenshots
 
-> Actual screenshots have not been added to the repository yet. Capture them from the [Live Demo](https://codebase-ai-lemon.vercel.app/) or local build and place them under `docs/screenshots/`.
+> Screenshots are in `docs/screenshots/`.
 
 | View | Preview | What to Capture |
 |---|---|---|
