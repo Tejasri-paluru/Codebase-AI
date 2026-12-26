@@ -15,7 +15,18 @@ class Settings(BaseSettings):
 
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.8-flash"
-    embedding_model: str = "all-MiniLM-L6-v2"
+
+    # Gemini Embedding API configuration (replaces local PyTorch / Sentence Transformers)
+    embedding_model: str = "gemini-embedding-001"
+    embedding_dimension: int = 768
+    embedding_batch_size: int = 16
+    embedding_max_retries: int = 4
+    embedding_retry_base_seconds: float = 1.5
+    embedding_batch_delay_seconds: float = 0.2
+    embedding_timeout_ms: int = 30000
+
+    # Bounded in-memory vector index cache (prevents unbounded RAM growth)
+    vector_cache_size: int = 2
 
     host: str = "127.0.0.1"
     port: int = 8000

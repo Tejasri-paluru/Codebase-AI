@@ -27,14 +27,20 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         logger.info("Starting %s v%s", settings.app_name, settings.app_version)
-        logger.info("Gemini configured: %s (model=%s)", settings.gemini_configured, settings.gemini_model)
+        logger.info(
+            "Gemini configured: %s (model=%s, embedding_model=%s, dim=%d)",
+            settings.gemini_configured,
+            settings.gemini_model,
+            settings.embedding_model,
+            settings.embedding_dimension,
+        )
         yield
         logger.info("Shutting down %s", settings.app_name)
 
     app = FastAPI(
         title=settings.app_name,
         version=settings.app_version,
-        description="Local semantic code search and grounded Gemini Q&A backend.",
+        description="Semantic code search and grounded Gemini Q&A backend.",
         lifespan=lifespan,
     )
 
@@ -49,9 +55,21 @@ def create_app(
 
     app.add_middleware(CORSMiddleware, **cors_kwargs)
 
-    # Wire modular services onto app state
-    active_embedder = embedder or EmbeddingService(model_name=settings.embedding_model)
-    active_store = VectorStore(data_dir=settings.data_path)
+    # Wire lightweight modular services onto app state (no heavy ML models loaded at startup)
+    active_embedder = embedder or EmbeddingService(
+        api_key=settings.gemini_api_key,
+        model_name=settings.embedding_model,
+        output_dimension=settings.embedding_dimension,
+        batch_size=settings.embedding_batch_size,
+        max_retries=settings.embedding_max_retries,
+        retry_base_seconds=settings.embedding_retry_base_seconds,
+        batch_delay_seconds=settings.embedding_batch_delay_seconds,
+        timeout_ms=settings.embedding_timeout_ms,
+    )
+    active_store = VectorStore(
+        data_dir=settings.data_path,
+        max_cache_size=settings.vector_cache_size,
+    )
     active_rag = rag_service or RAGService(settings=settings)
     active_manager = RepositoryManager(
         settings=settings,

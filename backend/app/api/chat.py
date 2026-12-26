@@ -21,10 +21,23 @@ def ask_codebase_question(request: Request, payload: ChatRequest) -> ChatRespons
             f"Repository '{repo['name']}' is not ready yet (current status: {repo['status']})."
         )
 
+    # Validate index compatibility BEFORE spending an embedding API call
+    vector_store.load_index(
+        repo["id"],
+        expected_model=settings.embedding_model,
+        expected_dimension=settings.embedding_dimension,
+    )
+
     desired_k = payload.top_k or settings.top_k_chunks
     candidate_k = max(desired_k, 12)
     query_vector = embedder.embed_query(payload.question)
-    raw_hits = vector_store.search(repo["id"], query_vector, top_k=candidate_k)
+    raw_hits = vector_store.search(
+        repo["id"],
+        query_vector,
+        top_k=candidate_k,
+        expected_model=settings.embedding_model,
+        expected_dimension=settings.embedding_dimension,
+    )
 
     # Use hybrid relevance reranking when available on the active RAG service
     if hasattr(rag_service, "rerank_and_select_chunks"):

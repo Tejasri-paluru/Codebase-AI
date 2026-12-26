@@ -17,6 +17,7 @@ def get_health(request: Request) -> HealthResponse:
         gemini_configured=settings.gemini_configured,
         gemini_model=settings.gemini_model,
         embedding_model=settings.embedding_model,
+        embedding_dimension=settings.embedding_dimension,
         vector_backend=vector_store.backend_name,
         repositories_count=manager.count_repositories(),
     )

@@ -9,26 +9,27 @@ from app.main import create_app
 
 
 class FakeEmbedder:
-    model_name = "fake-test-embedder"
+    model_name = "gemini-embedding-001"
 
-    def embed_texts(self, texts, batch_size=32):
+    def embed_texts(self, texts, batch_size=None, task_type="RETRIEVAL_DOCUMENT", progress_callback=None):
         vecs = []
         for t in texts:
             low = t.lower()
-            v = np.array(
-                [
-                    1.0 if "auth" in low or "token" in low else 0.1,
-                    1.0 if "database" in low or "sql" in low else 0.1,
-                    1.0 if "route" in low or "fastapi" in low else 0.1,
-                    0.2,
-                ],
-                dtype=np.float32,
-            )
+            base = [
+                1.0 if "auth" in low or "token" in low else 0.1,
+                1.0 if "database" in low or "sql" in low else 0.1,
+                1.0 if "route" in low or "fastapi" in low else 0.1,
+                0.2,
+            ]
+            # Pad to configured 768 dimension consistently
+            v = np.array(base + [0.0] * (768 - len(base)), dtype=np.float32)
             vecs.append(v / np.linalg.norm(v))
+        if progress_callback:
+            progress_callback(len(texts), len(texts))
         return np.vstack(vecs)
 
     def embed_query(self, query):
-        return self.embed_texts([query])
+        return self.embed_texts([query], task_type="RETRIEVAL_QUERY")
 
 
 class FakeRAGService:

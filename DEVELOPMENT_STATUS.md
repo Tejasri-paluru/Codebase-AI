@@ -1,47 +1,33 @@
 # Codebase AI — Development Status
 
-Last updated: 2026-12-25
+Last updated: 2026-12-26
 
-## Environment & Configuration
-- Node.js: `v20.19.0`, npm: `10.8.2`
-- Python 3.13 (`backend/.venv`): `3.13.6`
-- Git: `2.55.0.windows.2`
-- `backend/.env`: **Exists and configured** (`GEMINI_API_KEY` present — never logged or exposed; `GEMINI_MODEL=gemini-3.8-flash`).
-- Vector backend active in latest live run: **`faiss`** (with automatic exact NumPy IP fallback preserved for restricted Windows environments).
+## Production Memory Crash Fix (2026-12-26)
+Resolved the Render Free (`512 MB RAM`) OOM restart encountered while indexing `vinta/awesome-python` (`310` chunks, `65%` progress):
 
-## Targeted Quality Improvements (2026-12-25)
-Preserved the existing stack, architecture, routes, and burgundy/coral glassmorphism UI while improving RAG answer quality, citation rendering, and chat experience:
-
-1. **RAG Retrieval, Sufficiency & Resilience** (`backend/app/services/rag.py`, `backend/app/api/chat.py`):
-   - Added hybrid relevance reranking (`rerank_and_select_chunks`): boosts explicit file paths/basenames mentioned in the question, test files on test/behavior queries, and README/manifest files on purpose/overview queries, while filtering low-relevance tail noise and keeping the wider candidate pool (`max(top_k, 12)`).
-   - Added grounded citation filtering (`select_citations`): selects citations actually referenced by the answer using real `(path, start_line, end_line)` bounds from retrieved chunks (never inventing line numbers).
-   - Fixed false-positive insufficient-context warnings (`evaluate_context_sufficiency`): flags `insufficient_context=True` only on empty retrieval, explicit `"Insufficient context in the retrieved snippets:"` opening prefix, short opening refusals, or genuinely low similarity (`< 0.16`) with zero filename/token overlap.
-   - Removed raw similarity scores from Gemini context prompt headers so the model does not echo them in prose, and added `sanitize_answer_text` to strip stray raw `<svg>` tags or score artifacts strictly outside fenced code blocks.
-   - Added `HttpOptions(timeout=35000)` and automatic single-retry fallback to `gemini-3.5-flash-lite` on transient `503`/`504`/timeout failures from the primary model (reporting the actual `model` returned in the response).
-
-2. **Clean Citation Badges & Exact Source Preview** (`frontend/src/pages/ChatWorkspacePage.jsx`):
-   - Formatted clickable badges cleanly as **`filename · Lines X–Y`** (using en-dash `–`, full relative `path` preserved internally and shown on hover `title`, `shrink-0` Phosphor `FileCode` icon, zero raw similarity scores or concatenated strings).
-   - Clicking a citation selects the exact matching chunk (`aria-pressed`), highlights it inside **Retrieved source preview** with header `filename · Lines X–Y` and full relative path subtitle, and accurately numbers & highlights the corresponding lines.
-   - Added a safe backend fetch fallback (`api.getFileContent`) if a referenced chunk is ever absent from the local array.
-   - Clears stale preview snippets when switching repositories and displays a polished burgundy/coral glass empty state when no source is selected.
-
-3. **Chat Markdown Rendering** (`frontend/src/components/MarkdownAnswer.jsx`):
-   - Updated `react-markdown` v9 code-block detection (`node.position` / newline / language class) so both fenced blocks and inline code render cleanly.
-   - Refined heading, paragraph, and list spacing for readable structured explanations while keeping `rehype-raw` disabled (no raw HTML/SVG injection).
-
-4. **Unit Tests** (`backend/tests/test_rag_quality.py`):
-   - Added tests covering hybrid reranking, sufficiency false-positive prevention, grounded citation filtering, and sanitizer preservation of fenced code blocks.
+- **Root Cause:** Local `PyTorch` + `transformers` + `sentence-transformers` (`all-MiniLM-L6-v2`) consumed ~390–530 MB RSS just importing libraries and loading model weights, leaving insufficient headroom for `batch_size=32` activations inside Render Free's 512 MB container.
+- **Primary Fix:** Replaced local PyTorch/Sentence Transformers embedding generation with Google's **`gemini-embedding-001`** API (`google-genai 3.12.0`, `RETRIEVAL_DOCUMENT` / `RETRIEVAL_QUERY`, consistent `768` dimensions, L2 normalization, small configurable batches, exponential backoff retries, graceful `429` quota exhaustion handling, zero PyTorch fallback).
+- **Removed Heavy Dependencies:** Removed `torch`, `sentence-transformers`, `transformers`, `scipy`, `scikit-learn`, and PyTorch CPU `--extra-index-url` from `backend/requirements.txt`. Verified `HEAVY MODULES LOADED: []` at FastAPI boot.
+- **Retained Dependencies:** `fastapi`, `uvicorn[standard]`, `pydantic`, `pydantic-settings`, `python-multipart`, `python-dotenv`, `google-genai`, `faiss-cpu`, `numpy`, `GitPython`.
+- **Index Metadata & Compatibility:** `VectorStore` persists `index_meta.json` (`schema_version`, `embedding_model`, `dimension`, `chunk_count`, `vector_backend`). Validates model & dimension on load and search; detects legacy/incompatible indexes (e.g., 384-dim `all-MiniLM-L6-v2`) and returns HTTP `409` with clear reindex instructions before calling the embedding API.
+- **Stability Improvements:**
+  - Single active indexing job guard (`409 Conflict` on concurrent upload/GitHub requests).
+  - Streaming ZIP uploads straight to disk (eliminates `2×` full-archive RAM buffering).
+  - Bounded LRU vector index cache (`VECTOR_CACHE_SIZE=2`).
+  - Startup recovery marks interrupted active jobs in `repositories.json` as `failed` with clear restart copy.
+  - Per-batch embedding progress updates (`60% → 85%`), temp directory cleanup right after snapshot copy, and explicit `del` + `gc.collect()` after indexing.
+- **Frontend Recovery UX (`App.jsx`, `AnalyzerPage.jsx`):**
+  - Tolerates up to 8 consecutive transient polling errors with progressive backoff during backend wake-ups/restarts.
+  - Handles `404` on polling cleanly when Render wipes ephemeral state.
+  - Preserves submitted GitHub URL/branch until indexing succeeds and provides a one-click **Retry indexing** action while preventing duplicate submissions.
 
 ## Verification Results
-- **Backend pytest (`pytest -v`):** **29 passed in 1.32s**.
-- **Frontend production build (`npm run build`):** **Passed in 8.23s** (`dist/assets/index-Bdws-ELH.css` `49.56 kB`, `dist/assets/index-DHQLXcBE.js` `172.88 kB` / `41.62 kB` gzipped).
-- **Live E2E 4-Question + Insufficiency Verification (`https://github.com/sindresorhus/is-plain-obj`, `vector_backend=faiss`):** **ALL PASSED** (every citation path, line range, and exact snippet content verified against real files fetched from `/api/repositories/{id}/file`; zero raw SVG or similarity scores leaked):
-  - **Q1 (`What is the purpose of this repository?`):** `insufficient_context=False`, model=`gemini-3.5-flash-lite` (fallback after primary `504`), citations: `package.json · Lines 1–43`, `readme.md · Lines 1–46`, `index.d.ts · Lines 1–35`, `benchmark.js · Lines 1–56`.
-  - **Q2 (`Explain the main implementation in index.js.`):** `insufficient_context=False`, citations: `index.js · Lines 1–8`.
-  - **Q3 (`How does the function handle different object types?`):** `insufficient_context=False`, citations: `index.d.ts · Lines 1–35`, `index.js · Lines 1–8`, `test.js · Lines 1–46`, `benchmark.js · Lines 1–56`.
-  - **Q4 (`Which tests verify its behaviour?`):** `insufficient_context=False`, citations: `index.test-d.ts · Lines 1–11`, `test.js · Lines 1–46`.
-  - **Q5 (`How is PostgreSQL database connection pooling configured?`):** `insufficient_context=True` — cleanly reported missing evidence.
-- **Automated Chrome visual click-through:** **Blocked / not executed** because Chrome remote debugging (`DevToolsActivePort`) is not enabled on this host. Both servers are running live at `http://127.0.0.1:5173` and `http://127.0.0.1:8000` for direct browser verification.
+- **Live SDK & Model Verification:** `google-genai 3.12.0`; `gemini-embedding-001` verified live for both `RETRIEVAL_DOCUMENT` (`len=768`) and `RETRIEVAL_QUERY` (`len=768`).
+- **Backend Boot Audit:** `HEAVY MODULES LOADED: []` (zero `torch`, `sentence_transformers`, `transformers`, `scipy`, or `sklearn` loaded).
+- **Backend `pytest -v`:** **40 passed in 4.13s** (mocked embedding API calls, task types, retries, quota 429, dimension mismatch, missing key, FAISS & NumPy fallback, incompatible legacy index detection, bounded LRU cache, concurrency 409, startup recovery, chat compatibility check).
+- **Frontend `npm run build`:** **Passed in 12.29s** (`dist/assets/index-rkKsv09o.js` `175.22 kB` / `42.44 kB` gzipped).
+- **Live E2E Pipeline (`sindresorhus/is-plain-obj`, `gemini-embedding-001` 768d):** **Passed in 11s** (GitHub clone → filter → chunk → `gemini-embedding-001` 768d → index → semantic retrieval → Gemini Flash Lite fallback answer → exact `index.js` lines 1–8 verified → cleanup).
 
-## Optional Speed Tip
-- During this test window, `gemini-3.8-flash` hit `504 DEADLINE_EXCEEDED` spikes before automatically falling back to `gemini-3.5-flash-lite` (~9–10s responses). Setting `GEMINI_MODEL=gemini-3.5-flash-lite` in `backend/.env` avoids the 35s primary wait while `gemini-3.8-flash` is congested.
+## Required Manual Env Update
+- Update **`EMBEDDING_MODEL=gemini-embedding-001`** (and remove `all-MiniLM-L6-v2`) in both your local `backend/.env` and Render dashboard environment variables (not modified automatically to avoid touching `backend/.env`).
+- Recommended on Render Free: `GEMINI_MODEL=gemini-3.5-flash-lite`, `EMBEDDING_DIMENSION=768`, `EMBEDDING_BATCH_SIZE=16`, `MAX_ZIP_SIZE_MB=20`, `MAX_REPO_SIZE_MB=40`, `MAX_FILES=1000`.

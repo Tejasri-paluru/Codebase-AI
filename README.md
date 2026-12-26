@@ -13,7 +13,7 @@ Upload a source code ZIP archive or connect a public GitHub repository, build a 
 ![Vite](https://img.shields.io/badge/Vite-6-3B101D?style=flat-square&logo=vite&logoColor=FFE4D4)
 ![Tailwind CSS](https://img.shields.io/badge/Tailwind%20CSS-v4-3B101D?style=flat-square&logo=tailwindcss&logoColor=FFE4D4)
 ![FastAPI](https://img.shields.io/badge/FastAPI-Python%203.11+-E06642?style=flat-square&logo=fastapi&logoColor=white)
-![Gemini](https://img.shields.io/badge/Google%20Gen%20AI-Gemini%20Flash-C87D55?style=flat-square&logo=google&logoColor=white)
+![Gemini](https://img.shields.io/badge/Google%20Gen%20AI-Gemini%20Flash%20%26%20Embeddings-C87D55?style=flat-square&logo=google&logoColor=white)
 ![FAISS](https://img.shields.io/badge/Vector%20Search-FAISS%20%2F%20NumPy-2B0B14?style=flat-square)
 
 [**Live Demo**](https://codebase-ai-lemon.vercel.app/) · [**GitHub**](https://github.com/Tejasri-paluru/Codebase-AI) · [Features](#key-features) · [Architecture](#architecture) · [Setup](#local-development-setup) · [Deployment](#production-deployment-render--vercel) · [API](#rest-api-overview)
@@ -27,7 +27,7 @@ Upload a source code ZIP archive or connect a public GitHub repository, build a 
 Reading an unfamiliar repository often means jumping across dozens of routes, services, configuration files, and tests just to trace one flow. **Codebase AI** solves this with a focused Retrieval Augmented Generation (RAG) workflow:
 
 1. **Ingest safely** via `.zip` upload or public HTTPS GitHub URL without ever executing repository code.
-2. **Embed and index locally** using `all-MiniLM-L6-v2` and cosine similarity over `FAISS` (`IndexFlatIP`, with an exact NumPy inner product fallback).
+2. **Embed and index efficiently** using Google's `gemini-embedding-001` API (`RETRIEVAL_DOCUMENT` / `RETRIEVAL_QUERY`, `768` dimensions, zero local PyTorch overhead) and cosine similarity over `FAISS` (`IndexFlatIP`, with an exact NumPy inner product fallback).
 3. **Answer strictly from retrieved source** using the official `google-genai` SDK and clickable `filename · Lines X–Y` citations that open the exact snippet beside the conversation.
 
 ---
@@ -45,7 +45,7 @@ Reading an unfamiliar repository often means jumping across dozens of routes, se
 
 - **Dual repository ingestion:** Upload `.zip` source code archives or paste public `https://github.com/owner/repository` URLs with optional branch selection.
 - **Line accurate overlapping chunks:** Splits source files into overlapping windows (`80` lines default, `20` line overlap) preserving exact 1 indexed start and end lines.
-- **Hybrid semantic retrieval & reranking:** Combines normalized dense cosine similarity (`all-MiniLM-L6-v2`) with lexical signals for explicit filenames, test queries, and overview/manifest questions.
+- **Hybrid semantic retrieval & reranking:** Combines normalized dense cosine similarity (`gemini-embedding-001`, `768` dimensions) with lexical signals for explicit filenames, test queries, and overview/manifest questions.
 - **Grounded Gemini Flash Q&A:** Answers strictly from retrieved context, surfaces insufficient context warnings only when evidence is genuinely missing, sanitizes stray HTML/SVG or score artifacts outside code blocks, and retries once with `gemini-3.5-flash-lite` on transient `503`/`504` errors.
 - **Clickable citations & source preview:** Renders clean `filename · Lines X–Y` badges that highlight and display the exact corresponding snippet inside the side preview panel or jump straight into the File Explorer.
 - **Project insights:** Computes real language breakdowns, file counts, line totals, largest files, and top level directory structures alongside a Gemini generated architecture summary.
@@ -62,8 +62,8 @@ flowchart LR
     B --> C["Security & File Filter"]
     C --> D["ZIP Extractor / GitPython Shallow Clone"]
     D --> E["Line Accurate Overlapping Chunker"]
-    E --> F["Sentence Transformers (all-MiniLM-L6-v2)"]
-    F --> G["FAISS IndexFlatIP / NumPy IP + JSON Metadata"]
+    E --> F["Gemini Embeddings (gemini-embedding-001, 768d)"]
+    F --> G["FAISS IndexFlatIP / NumPy IP + index_meta.json"]
     A -->|POST /api/chat| B
     B --> H["Hybrid Retrieval & Reranking"]
     G --> H
@@ -94,7 +94,7 @@ flowchart LR
 |---|---|
 | **Frontend** | React 18, Vite 6, JavaScript, Tailwind CSS v4, Framer Motion, Phosphor Icons, React Markdown, React Syntax Highlighter |
 | **Backend** | Python 3.11+ (pinned `3.11.11` for Render; also verified on `3.13.6`), FastAPI, Uvicorn, Pydantic v2, Pydantic Settings, python-dotenv, GitPython |
-| **AI & Retrieval** | Official Google Gen AI Python SDK (`google-genai`), Gemini Flash (`GEMINI_MODEL`), Sentence Transformers (`all-MiniLM-L6-v2`), CPU PyTorch, FAISS CPU (with exact NumPy IP fallback) |
+| **AI & Retrieval** | Official Google Gen AI Python SDK (`google-genai`), Gemini Flash (`GEMINI_MODEL`), Gemini Embeddings (`gemini-embedding-001`, `768` dimensions), FAISS CPU (with exact NumPy IP fallback) |
 | **Testing** | pytest, FastAPI TestClient, Vite production build |
 | **Hosting** | Vercel (frontend SPA), Render (FastAPI backend web service) |
 
@@ -107,7 +107,8 @@ flowchart LR
 - **Safe ZIP & file handling:** Enforces archive size, uncompressed total size, entry count, and single file size limits; blocks zip slip, symlinks, and path traversal on every file read.
 - **Zero code execution:** Uploaded archives and shallow cloned repositories are read strictly as plain text. No scripts, builds, or binaries are ever executed.
 - **Exclusion rules:** Automatically skips `.git`, `node_modules`, `venv`, `.venv`, `build`, `dist`, `__pycache__`, lock files, minified bundles, binary files, `.env` files, private keys, and credential files.
-- **Vector backend resilience:** Saves `index.faiss` (when native `faiss-cpu` loads), portable `vectors.npy`, `chunks.json`, `files.json`, and filtered snapshots under `backend/data/`. If OS policy blocks `_swigfaiss`, `VectorStore` falls back transparently to mathematically identical L2 normalized NumPy inner product search.
+- **Free-tier data-use awareness:** Because code chunks are sent to the Gemini Embedding API for indexing, only index public or non-sensitive source code unless your Google API data-use terms permit otherwise. Excluded secret files and `.env` files are never sent.
+- **Vector backend resilience & compatibility:** Saves `index.faiss` (when native `faiss-cpu` loads), portable `vectors.npy`, `chunks.json`, `files.json`, and `index_meta.json` (recording embedding model and dimension) under `backend/data/`. Incompatible legacy indexes (for example older 384-dim MiniLM indexes) are detected and rejected cleanly with a reindex message rather than mixed or corrupted.
 
 ---
 
@@ -124,7 +125,10 @@ Open `backend\.env` and add your Gemini API key:
 ```env
 GEMINI_API_KEY=your_actual_gemini_api_key
 GEMINI_MODEL=gemini-3.8-flash
-EMBEDDING_MODEL=all-MiniLM-L6-v2
+EMBEDDING_MODEL=gemini-embedding-001
+EMBEDDING_DIMENSION=768
+EMBEDDING_BATCH_SIZE=16
+EMBEDDING_MAX_RETRIES=4
 ```
 
 > **Verified Gemini Flash model notes (API v1):**
@@ -185,7 +189,7 @@ cd backend
 |---|---|
 | **Root Directory** | `backend` |
 | **Python Version** | `3.11.11` (pinned via `backend/.python-version`) |
-| **Build Command** | `pip install --upgrade pip && pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt` |
+| **Build Command** | `pip install --upgrade pip && pip install -r requirements.txt` |
 | **Start Command** | `uvicorn app.main:app --host 0.0.0.0 --port $PORT` |
 | **Health Check Path** | `/api/health` |
 
@@ -193,11 +197,17 @@ cd backend
 
 - `GEMINI_API_KEY` — Your Gemini API key from Google AI Studio (keep secret).
 - `GEMINI_MODEL` — `gemini-3.5-flash-lite` (recommended for fast, reliable responses) or `gemini-3.8-flash`.
-- `EMBEDDING_MODEL` — `all-MiniLM-L6-v2`
+- `EMBEDDING_MODEL` — `gemini-embedding-001`
+- `EMBEDDING_DIMENSION` — `768`
+- `EMBEDDING_BATCH_SIZE` — `16`
+- `EMBEDDING_MAX_RETRIES` — `4`
+- `EMBEDDING_RETRY_BASE_SECONDS` — `1.5`
+- `EMBEDDING_BATCH_DELAY_SECONDS` — `0.2`
+- `VECTOR_CACHE_SIZE` — `2`
 - `CORS_ORIGINS` — Exact Vercel production origin without a trailing slash (for example `https://codebase-ai-lemon.vercel.app`).
 - `CORS_ORIGIN_REGEX` — *(Optional)* Regex for Vercel preview deployments (for example `^https://codebase-ai.*\.vercel\.app$`).
 - `DATA_DIR` — `./data`
-- `MAX_ZIP_SIZE_MB` — `20` *(recommended for Render Free 512 MB RAM)*
+- `MAX_ZIP_SIZE_MB` — `20`
 - `MAX_REPO_SIZE_MB` — `40`
 - `MAX_FILES` — `1000`
 
@@ -215,12 +225,12 @@ cd backend
 
 - `VITE_API_BASE_URL` — `https://<your-render-service>.onrender.com/api` (normalized automatically whether or not `/api` or a trailing slash is included).
 
-### Render Free-Tier Limitations
+### Render Free-Tier & Gemini Quota Limitations
 
 - **Ephemeral filesystem:** Render Free Web Services wipe `backend/data/` on every sleep, restart, or redeploy. Uploaded repositories and generated indexes are temporary on the free tier and must be reindexed after a restart. Persistent storage on Render requires a paid Persistent Disk add-on.
 - **Cold-start sleep:** Free services spin down after roughly 15 minutes of inactivity and take ~30–60 seconds to wake on the next request.
-- **512 MB RAM ceiling:** Running FastAPI, CPU PyTorch, `all-MiniLM-L6-v2`, and FAISS/NumPy together sits close to Render Free's 512 MB memory limit. Small and medium repositories fit best; indexing very large repos may trigger out-of-memory restarts.
-- **First embedding download:** `all-MiniLM-L6-v2` downloads from Hugging Face (~90 MB) on the first indexing or query request after a cold boot.
+- **Single-flight indexing:** Only one repository indexing job runs at a time per backend instance to avoid overlapping memory/API spikes.
+- **Gemini free-tier quotas:** Embedding calls (`gemini-embedding-001`) and answer generation share your Google AI Studio project's free-tier rate limits. Indexing very large repositories may hit rate limits (`429`) or daily quota caps.
 
 ---
 

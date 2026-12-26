@@ -1,10 +1,11 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   UploadSimple,
   GitBranch,
   CheckCircle,
   WarningCircle,
   ArrowRight,
+  ArrowsClockwise,
   ShieldCheck,
   FileZip,
 } from '@phosphor-icons/react'
@@ -15,7 +16,9 @@ const MAX_ZIP_MB = 50
 export function AnalyzerPage({
   onUploadZip,
   onIngestGitHub,
+  onRetryJob,
   activeJob,
+  pollNotice = '',
   onClearJob,
   onOpenChat,
   onOpenInsights,
@@ -27,7 +30,21 @@ export function AnalyzerPage({
   const [branch, setBranch] = useState('')
   const [localError, setLocalError] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [retrying, setRetrying] = useState(false)
   const inputRef = useRef(null)
+
+  const jobIsActive =
+    activeJob &&
+    activeJob.status &&
+    !['ready', 'failed'].includes(activeJob.status)
+
+  // Clear the GitHub form only once indexing succeeds; keep URL on failure for easy retry
+  useEffect(() => {
+    if (activeJob && activeJob.status === 'ready' && activeJob.source_type === 'github') {
+      setGithubUrl('')
+      setBranch('')
+    }
+  }, [activeJob?.id, activeJob?.status, activeJob?.source_type])
 
   const validateZipFile = (file) => {
     if (!file) return 'Select a ZIP archive to continue.'
@@ -57,6 +74,7 @@ export function AnalyzerPage({
 
   const handleSubmitZip = async (e) => {
     e.preventDefault()
+    if (submitting || jobIsActive) return
     const err = validateZipFile(selectedFile)
     if (err) {
       setLocalError(err)
@@ -102,6 +120,7 @@ export function AnalyzerPage({
 
   const handleSubmitGitHub = async (e) => {
     e.preventDefault()
+    if (submitting || jobIsActive) return
     const err = validateGithub(githubUrl)
     if (err) {
       setLocalError(err)
@@ -111,8 +130,6 @@ export function AnalyzerPage({
     setSubmitting(true)
     try {
       await onIngestGitHub(githubUrl, branch)
-      setGithubUrl('')
-      setBranch('')
     } catch (apiErr) {
       setLocalError(apiErr.message || 'Could not clone repository. Check the URL and backend logs.')
     } finally {
@@ -120,17 +137,25 @@ export function AnalyzerPage({
     }
   }
 
-  const jobIsActive =
-    activeJob &&
-    activeJob.status &&
-    !['ready', 'failed'].includes(activeJob.status)
+  const handleRetry = async () => {
+    if (!onRetryJob || retrying || submitting || jobIsActive) return
+    setLocalError('')
+    setRetrying(true)
+    try {
+      await onRetryJob()
+    } catch (apiErr) {
+      setLocalError(apiErr.message || 'Retry failed. Wait a moment and try again.')
+    } finally {
+      setRetrying(false)
+    }
+  }
 
   return (
     <div className="flex flex-col gap-[24px] max-w-[920px]">
       <div className="flex flex-col gap-[8px]">
         <h1 className="heading-4 hero-title-gradient">Repository analyzer</h1>
         <p className="body-6 text-[#DEC0B7]">
-          Upload a source code archive or connect a public GitHub link. Codebase AI filters out dependencies, binaries, and secrets before generating embeddings locally.
+          Upload a source code archive or connect a public GitHub link. Codebase AI filters out dependencies, binaries, and secrets before generating semantic embeddings.
         </p>
       </div>
 
@@ -255,7 +280,7 @@ export function AnalyzerPage({
               disabled={!selectedFile || submitting || jobIsActive}
               className="btn-primary button-md"
             >
-              <span>{submitting ? 'Uploading...' : 'Start indexing'}</span>
+              <span>{submitting ? 'Uploading...' : jobIsActive ? 'Indexing...' : 'Start indexing'}</span>
               <ArrowRight size={16} weight="bold" />
             </button>
           </div>
@@ -276,7 +301,8 @@ export function AnalyzerPage({
               placeholder="https://github.com/owner/repository"
               value={githubUrl}
               onChange={(e) => setGithubUrl(e.target.value)}
-              className="w-full rounded-xl bg-[#1A070D]/90 border border-[#FFC4A8]/24 px-[14px] py-[12px] font-mono body-6 text-[#FFF5EE] placeholder:text-[#A47972] focus:outline-none focus:ring-2 focus:ring-[#FF9E7A]"
+              disabled={submitting || jobIsActive}
+              className="w-full rounded-xl bg-[#1A070D]/90 border border-[#FFC4A8]/24 px-[14px] py-[12px] font-mono body-6 text-[#FFF5EE] placeholder:text-[#A47972] focus:outline-none focus:ring-2 focus:ring-[#FF9E7A] disabled:opacity-60"
             />
           </div>
 
@@ -290,7 +316,8 @@ export function AnalyzerPage({
               placeholder="Leave blank to use default branch"
               value={branch}
               onChange={(e) => setBranch(e.target.value)}
-              className="w-full rounded-xl bg-[#1A070D]/90 border border-[#FFC4A8]/24 px-[14px] py-[12px] font-mono body-6 text-[#FFF5EE] placeholder:text-[#A47972] focus:outline-none focus:ring-2 focus:ring-[#FF9E7A]"
+              disabled={submitting || jobIsActive}
+              className="w-full rounded-xl bg-[#1A070D]/90 border border-[#FFC4A8]/24 px-[14px] py-[12px] font-mono body-6 text-[#FFF5EE] placeholder:text-[#A47972] focus:outline-none focus:ring-2 focus:ring-[#FF9E7A] disabled:opacity-60"
             />
           </div>
 
@@ -304,7 +331,7 @@ export function AnalyzerPage({
               disabled={!githubUrl.trim() || submitting || jobIsActive}
               className="btn-primary button-md"
             >
-              <span>{submitting ? 'Cloning...' : 'Clone and index'}</span>
+              <span>{submitting ? 'Cloning...' : jobIsActive ? 'Indexing...' : 'Clone and index'}</span>
               <ArrowRight size={16} weight="bold" />
             </button>
           </div>
@@ -351,12 +378,34 @@ export function AnalyzerPage({
             {activeJob.stage || 'Preparing repository files...'}
           </p>
 
+          {pollNotice && (
+            <div className="rounded-xl bg-[#401815]/85 border border-[#F5AD6B]/40 px-[12px] py-[10px] flex items-start gap-[8px]">
+              <WarningCircle size={16} weight="fill" className="text-[#F5AD6B] shrink-0 mt-[2px]" />
+              <p className="caption-4 text-[#F3D1B0]">{pollNotice}</p>
+            </div>
+          )}
+
           {activeJob.status === 'failed' && activeJob.error && (
-            <ErrorBanner
-              title="Indexing failed"
-              message={activeJob.error}
-              onDismiss={onClearJob}
-            />
+            <div className="flex flex-col gap-[12px]">
+              <ErrorBanner
+                title="Indexing failed"
+                message={activeJob.error}
+                onDismiss={onClearJob}
+              />
+              {onRetryJob && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={handleRetry}
+                    disabled={retrying || submitting}
+                    className="btn-secondary button-sm"
+                  >
+                    <ArrowsClockwise size={14} weight="bold" />
+                    <span>{retrying ? 'Retrying...' : 'Retry indexing'}</span>
+                  </button>
+                </div>
+              )}
+            </div>
           )}
 
           {activeJob.status === 'ready' && (

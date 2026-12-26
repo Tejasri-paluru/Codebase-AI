@@ -1,3 +1,4 @@
+import gc
 import json
 import logging
 import threading
@@ -8,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from app.core.config import Settings
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import ConflictError, NotFoundError
 from app.services.chunker import build_embedding_text, chunk_source_text
 from app.services.embedder import EmbeddingService
 from app.services.ingestion import (
@@ -25,13 +26,23 @@ from app.services.vector_store import VectorStore
 
 logger = logging.getLogger(__name__)
 
+_ACTIVE_STATUSES = {
+    "queued",
+    "extracting",
+    "cloning",
+    "filtering",
+    "chunking",
+    "embedding",
+    "indexing",
+}
+
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
 class RepositoryManager:
-    """Manages repository metadata persistence, background indexing jobs, and file reads."""
+    """Manages repository metadata persistence, single-flight indexing jobs, and file reads."""
 
     def __init__(
         self,
@@ -49,10 +60,19 @@ class RepositoryManager:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.registry_path = self.data_dir / "repositories.json"
         self._lock = threading.Lock()
+        self._active_job_id: str | None = None
         self._repos: dict[str, dict[str, Any]] = {}
         self._load_registry()
 
     def _load_registry(self) -> None:
+        # Remove orphaned temporary registry write if the process died mid-save
+        tmp = self.registry_path.with_suffix(".tmp")
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
         if not self.registry_path.exists():
             self._repos = {}
             return
@@ -63,6 +83,26 @@ class RepositoryManager:
         except Exception as exc:
             logger.warning("Failed to read repositories registry: %s", exc)
             self._repos = {}
+            return
+
+        # Mark any interrupted active jobs as failed so they never stay stuck after a restart
+        recovered = False
+        now = _utc_now_iso()
+        for repo_id, record in self._repos.items():
+            if record.get("status") in _ACTIVE_STATUSES:
+                record["status"] = "failed"
+                record["stage"] = "Indexing interrupted."
+                record["progress"] = 100.0
+                record["error"] = (
+                    "Indexing was interrupted because the backend restarted. "
+                    "Retry indexing this repository to continue."
+                )
+                record["updated_at"] = now
+                recovered = True
+                logger.warning("Recovered interrupted indexing job '%s' on startup.", repo_id)
+
+        if recovered:
+            self._save_registry()
 
     def _save_registry(self) -> None:
         tmp = self.registry_path.with_suffix(".tmp")
@@ -74,13 +114,38 @@ class RepositoryManager:
 
     def _update_repo(self, repo_id: str, **updates: Any) -> dict[str, Any]:
         with self._lock:
+            if repo_id not in self._repos:
+                return {}
             record = self._repos[repo_id]
             record.update(updates)
             record["updated_at"] = _utc_now_iso()
             self._save_registry()
             return dict(record)
 
+    def _compute_compatibility(self, record: dict[str, Any]) -> tuple[str | None, int | None, bool]:
+        repo_id = record["id"]
+        emb_model = record.get("embedding_model")
+        emb_dim = record.get("embedding_dimension")
+
+        if record.get("status") != "ready":
+            return emb_model, emb_dim, True
+
+        idx_meta = self.vector_store.get_index_metadata(repo_id)
+        if idx_meta:
+            emb_model = idx_meta.get("embedding_model") or emb_model
+            emb_dim = idx_meta.get("dimension") or emb_dim
+        elif not emb_model:
+            # Pre-migration legacy index (e.g. Sentence Transformers all-MiniLM-L6-v2)
+            emb_model = "legacy-unknown"
+
+        compatible = (
+            emb_model == self.settings.embedding_model
+            and (emb_dim is None or int(emb_dim) == int(self.settings.embedding_dimension))
+        )
+        return emb_model, int(emb_dim) if emb_dim is not None else None, compatible
+
     def _to_summary(self, record: dict[str, Any]) -> dict[str, Any]:
+        emb_model, emb_dim, compatible = self._compute_compatibility(record)
         return {
             "id": record["id"],
             "name": record["name"],
@@ -95,6 +160,9 @@ class RepositoryManager:
             "total_lines": int(record.get("total_lines", 0)),
             "skipped_files": int(record.get("skipped_files", 0)),
             "top_languages": list(record.get("top_languages", [])),
+            "embedding_model": emb_model,
+            "embedding_dimension": emb_dim,
+            "index_compatible": compatible,
             "created_at": record["created_at"],
             "updated_at": record["updated_at"],
         }
@@ -134,7 +202,30 @@ class RepositoryManager:
     def _insights_cache_path(self, repo_id: str) -> Path:
         return self.vector_store.repo_dir(repo_id) / "insights.json"
 
-    def start_zip_ingestion(self, original_filename: str, zip_bytes: bytes) -> dict[str, Any]:
+    def _reserve_job_slot(self, repo_id: str, record: dict[str, Any]) -> None:
+        with self._lock:
+            if self._active_job_id is not None:
+                active = self._repos.get(self._active_job_id)
+                active_name = active["name"] if active else self._active_job_id
+                raise ConflictError(
+                    f"Another repository indexing job ('{active_name}') is already running. "
+                    "Please wait for it to finish before starting a new one."
+                )
+            self._active_job_id = repo_id
+            self._repos[repo_id] = record
+            self._save_registry()
+
+    def _release_job_slot(self, repo_id: str) -> None:
+        with self._lock:
+            if self._active_job_id == repo_id:
+                self._active_job_id = None
+
+    def start_zip_ingestion_from_path(
+        self,
+        original_filename: str,
+        zip_path: Path,
+        temp_dir: Path,
+    ) -> dict[str, Any]:
         repo_id = uuid.uuid4().hex[:12]
         name = Path(original_filename or "repository.zip").stem[:80] or "repository"
         now = _utc_now_iso()
@@ -152,16 +243,16 @@ class RepositoryManager:
             "total_lines": 0,
             "skipped_files": 0,
             "top_languages": [],
+            "embedding_model": self.settings.embedding_model,
+            "embedding_dimension": self.settings.embedding_dimension,
             "created_at": now,
             "updated_at": now,
         }
-        with self._lock:
-            self._repos[repo_id] = record
-            self._save_registry()
-
-        temp_dir = create_temp_workspace("codebase_zip_")
-        zip_path = temp_dir / "upload.zip"
-        zip_path.write_bytes(zip_bytes)
+        try:
+            self._reserve_job_slot(repo_id, record)
+        except Exception:
+            cleanup_directory(temp_dir)
+            raise
 
         thread = threading.Thread(
             target=self._run_indexing_pipeline,
@@ -170,6 +261,12 @@ class RepositoryManager:
         )
         thread.start()
         return self._to_summary(record)
+
+    def start_zip_ingestion(self, original_filename: str, zip_bytes: bytes) -> dict[str, Any]:
+        temp_dir = create_temp_workspace("codebase_zip_")
+        zip_path = temp_dir / "upload.zip"
+        zip_path.write_bytes(zip_bytes)
+        return self.start_zip_ingestion_from_path(original_filename, zip_path, temp_dir)
 
     def start_github_ingestion(
         self,
@@ -193,12 +290,12 @@ class RepositoryManager:
             "total_lines": 0,
             "skipped_files": 0,
             "top_languages": [],
+            "embedding_model": self.settings.embedding_model,
+            "embedding_dimension": self.settings.embedding_dimension,
             "created_at": now,
             "updated_at": now,
         }
-        with self._lock:
-            self._repos[repo_id] = record
-            self._save_registry()
+        self._reserve_job_slot(repo_id, record)
 
         temp_dir = create_temp_workspace("codebase_git_")
         thread = threading.Thread(
@@ -217,6 +314,9 @@ class RepositoryManager:
         branch: str | None,
         temp_dir: Path,
     ) -> None:
+        chunks: list[dict[str, Any]] | None = None
+        embedding_inputs: list[str] | None = None
+        vectors = None
         try:
             work_root = temp_dir / "repo"
             if source_type == "zip":
@@ -256,6 +356,9 @@ class RepositoryManager:
                 self.settings,
             )
 
+            # Temp clone/extracted folder is no longer needed once clean snapshot is copied
+            cleanup_directory(temp_dir)
+
             lang_counts = Counter(r["language"] for r in file_records)
             top_languages = [lang for lang, _ in lang_counts.most_common(5)]
 
@@ -276,7 +379,7 @@ class RepositoryManager:
                 skipped_files=skipped,
                 top_languages=top_languages,
             )
-            chunks: list[dict[str, Any]] = []
+            chunks = []
             for entry in file_records:
                 file_path = safe_resolve_under(snapshot_dir, entry["path"])
                 text = file_path.read_text(encoding="utf-8")
@@ -293,23 +396,47 @@ class RepositoryManager:
             if not chunks:
                 raise ValueError("No non-empty code chunks could be extracted.")
 
+            total_chunks = len(chunks)
             self._update_repo(
                 repo_id,
                 status="embedding",
-                stage=f"Generating semantic embeddings for {len(chunks)} chunks.",
-                progress=65.0,
-                chunk_count=len(chunks),
+                stage=f"Generating Gemini embeddings for {total_chunks} chunks (0/{total_chunks}).",
+                progress=60.0,
+                chunk_count=total_chunks,
             )
+
             embedding_inputs = [build_embedding_text(c) for c in chunks]
-            vectors = self.embedder.embed_texts(embedding_inputs)
+
+            def on_progress(done: int, total: int) -> None:
+                pct = 60.0 + (done / max(1, total)) * 25.0
+                self._update_repo(
+                    repo_id,
+                    status="embedding",
+                    stage=f"Generating Gemini embeddings for {total} chunks ({done}/{total}).",
+                    progress=round(pct, 1),
+                )
+
+            vectors = self.embedder.embed_texts(
+                embedding_inputs,
+                batch_size=self.settings.embedding_batch_size,
+                progress_callback=on_progress,
+            )
+            # Release duplicate text payloads before building index
+            del embedding_inputs
+            embedding_inputs = None
 
             self._update_repo(
                 repo_id,
                 status="indexing",
-                stage="Building and persisting local FAISS inner product index.",
-                progress=88.0,
+                stage=f"Building and persisting {self.vector_store.backend_name} index.",
+                progress=90.0,
             )
-            self.vector_store.save_index(repo_id, vectors, chunks)
+            idx_meta = self.vector_store.save_index(
+                repo_id,
+                vectors,
+                chunks,
+                embedding_model=self.settings.embedding_model,
+            )
 
             self._update_repo(
                 repo_id,
@@ -317,12 +444,16 @@ class RepositoryManager:
                 stage="Repository indexed and ready for grounded questions.",
                 progress=100.0,
                 error=None,
+                embedding_model=idx_meta["embedding_model"],
+                embedding_dimension=idx_meta["dimension"],
             )
             logger.info(
-                "Repository %s indexed successfully (%d files, %d chunks)",
+                "Repository %s indexed successfully (%d files, %d chunks, model=%s, dim=%d)",
                 repo_id,
                 len(file_records),
-                len(chunks),
+                total_chunks,
+                idx_meta["embedding_model"],
+                idx_meta["dimension"],
             )
         except Exception as exc:
             logger.exception("Indexing pipeline failed for repository %s", repo_id)
@@ -335,6 +466,9 @@ class RepositoryManager:
             )
         finally:
             cleanup_directory(temp_dir)
+            del embedding_inputs, vectors, chunks
+            self._release_job_slot(repo_id)
+            gc.collect()
 
     def get_files(self, repo_id: str) -> list[dict[str, Any]]:
         clean_id = sanitize_repo_id(repo_id)
@@ -434,7 +568,7 @@ class RepositoryManager:
             "chunk_count": record["chunk_count"],
             "total_lines": record["total_lines"],
             "skipped_files": record["skipped_files"],
-            "embedding_model": self.settings.embedding_model,
+            "embedding_model": record.get("embedding_model") or self.settings.embedding_model,
             "languages": languages,
             "largest_files": largest_files,
             "top_directories": top_directories,
@@ -454,6 +588,8 @@ class RepositoryManager:
         with self._lock:
             if clean_id not in self._repos:
                 raise NotFoundError(f"Repository '{clean_id}' not found.")
+            if self._active_job_id == clean_id:
+                raise ConflictError("Cannot delete a repository while it is currently indexing.")
             del self._repos[clean_id]
             self._save_registry()
 
@@ -463,6 +599,8 @@ class RepositoryManager:
 
     def clear_all(self) -> int:
         with self._lock:
+            if self._active_job_id is not None:
+                raise ConflictError("Cannot clear repositories while an indexing job is running.")
             ids = list(self._repos.keys())
             self._repos.clear()
             self._save_registry()
@@ -470,4 +608,5 @@ class RepositoryManager:
         for repo_id in ids:
             self.vector_store.evict_cache(repo_id)
             cleanup_directory(self.vector_store.repo_dir(repo_id))
+        gc.collect()
         return len(ids)

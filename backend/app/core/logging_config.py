@@ -19,6 +19,6 @@ def setup_logging(level: int = logging.INFO) -> None:
         root.addHandler(handler)
 
     # Keep noisy third-party loggers calm
-    logging.getLogger("sentence_transformers").setLevel(logging.WARNING)
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpx2").setLevel(logging.WARNING)
     logging.getLogger("urllib3").setLevel(logging.WARNING)

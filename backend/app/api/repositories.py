@@ -11,6 +11,7 @@ from app.models.schemas import (
     RepositoryListResponse,
     RepositorySummary,
 )
+from app.services.ingestion import cleanup_directory, create_temp_workspace
 from app.services.security import validate_branch_name, validate_github_url
 
 router = APIRouter(prefix="/repositories", tags=["repositories"])
@@ -34,24 +35,32 @@ async def upload_zip_repository(
         raise ValidationError("Only .zip source code archives are supported.")
 
     max_bytes = settings.max_zip_size_mb * 1024 * 1024
-    chunks: list[bytes] = []
+    temp_dir = create_temp_workspace("codebase_zip_")
+    zip_path = temp_dir / "upload.zip"
     total = 0
-    while True:
-        block = await file.read(1024 * 1024)
-        if not block:
-            break
-        total += len(block)
-        if total > max_bytes:
-            raise ValidationError(
-                f"Uploaded archive exceeds the {settings.max_zip_size_mb} MB limit."
-            )
-        chunks.append(block)
 
-    if total == 0:
-        raise ValidationError("Uploaded archive is empty.")
+    try:
+        # Stream upload straight to disk to avoid buffering 2x file size in RAM
+        with open(zip_path, "wb") as dst:
+            while True:
+                block = await file.read(1024 * 1024)
+                if not block:
+                    break
+                total += len(block)
+                if total > max_bytes:
+                    raise ValidationError(
+                        f"Uploaded archive exceeds the {settings.max_zip_size_mb} MB limit."
+                    )
+                dst.write(block)
+
+        if total == 0:
+            raise ValidationError("Uploaded archive is empty.")
+    except Exception:
+        cleanup_directory(temp_dir)
+        raise
 
     manager = request.app.state.repo_manager
-    summary = manager.start_zip_ingestion(filename, b"".join(chunks))
+    summary = manager.start_zip_ingestion_from_path(filename, zip_path, temp_dir)
     return RepositorySummary(**summary)
 
 

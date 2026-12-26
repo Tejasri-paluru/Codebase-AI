@@ -21,6 +21,7 @@ class HealthResponse(BaseModel):
     gemini_configured: bool
     gemini_model: str
     embedding_model: str
+    embedding_dimension: int
     vector_backend: str
     repositories_count: int
 
@@ -44,6 +45,9 @@ class RepositorySummary(BaseModel):
     total_lines: int = 0
     skipped_files: int = 0
     top_languages: list[str] = Field(default_factory=list)
+    embedding_model: str | None = None
+    embedding_dimension: int | None = None
+    index_compatible: bool = True
     created_at: str
     updated_at: str
 

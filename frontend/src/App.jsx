@@ -18,6 +18,18 @@ const VALID_VIEWS = new Set([
   'insights',
 ])
 
+const ACTIVE_JOB_STATUSES = new Set([
+  'queued',
+  'extracting',
+  'cloning',
+  'filtering',
+  'chunking',
+  'embedding',
+  'indexing',
+])
+
+const MAX_POLL_FAILURES = 8
+
 function readInitialView() {
   const path = window.location.pathname.replace(/^\/+|\/+$/g, '')
   if (!path) return 'landing'
@@ -33,9 +45,20 @@ export default function App() {
   const [loadingRepos, setLoadingRepos] = useState(false)
   const [repoError, setRepoError] = useState('')
   const [activeJob, setActiveJob] = useState(null)
+  const [pollNotice, setPollNotice] = useState('')
+  const [lastSubmission, setLastSubmission] = useState(null)
   const [chatHistories, setChatHistories] = useState({})
   const [fileTarget, setFileTarget] = useState(null)
-  const pollRef = useRef(null)
+
+  const pollTimerRef = useRef(null)
+  const pollFailuresRef = useRef(0)
+
+  const stopPolling = useCallback(() => {
+    if (pollTimerRef.current) {
+      window.clearTimeout(pollTimerRef.current)
+      pollTimerRef.current = null
+    }
+  }, [])
 
   const navigate = useCallback((nextView) => {
     setView(nextView)
@@ -90,46 +113,102 @@ export default function App() {
     }
   }, [view, fetchHealth])
 
-  // Poll active indexing job until ready or failed
+  // Resilient status polling with progressive backoff for brief wake-ups or restarts
   useEffect(() => {
-    if (pollRef.current) {
-      window.clearInterval(pollRef.current)
-      pollRef.current = null
-    }
-    if (!activeJob || ['ready', 'failed'].includes(activeJob.status)) {
+    stopPolling()
+    if (!activeJob || !ACTIVE_JOB_STATUSES.has(activeJob.status)) {
+      pollFailuresRef.current = 0
       return
     }
 
-    pollRef.current = window.setInterval(async () => {
+    let cancelled = false
+    const jobId = activeJob.id
+
+    const scheduleNext = (delayMs) => {
+      if (cancelled) return
+      pollTimerRef.current = window.setTimeout(pollOnce, delayMs)
+    }
+
+    const pollOnce = async () => {
+      if (cancelled) return
       try {
-        const status = await api.getRepositoryStatus(activeJob.id)
+        const status = await api.getRepositoryStatus(jobId)
+        if (cancelled) return
+        pollFailuresRef.current = 0
+        setPollNotice('')
         setActiveJob(status)
+
         if (status.status === 'ready' || status.status === 'failed') {
-          window.clearInterval(pollRef.current)
-          pollRef.current = null
+          stopPolling()
           await fetchRepositories(true)
           if (status.status === 'ready') {
             setActiveRepoId(status.id)
           }
+          return
         }
+        scheduleNext(1500)
       } catch (err) {
-        setActiveJob((prev) =>
-          prev ? { ...prev, status: 'failed', error: err.message } : null,
-        )
-        window.clearInterval(pollRef.current)
-        pollRef.current = null
-      }
-    }, 1000)
+        if (cancelled) return
 
-    return () => {
-      if (pollRef.current) {
-        window.clearInterval(pollRef.current)
-        pollRef.current = null
+        // 404 means the backend restarted and wiped temporary in-progress state
+        if (err && err.status === 404) {
+          stopPolling()
+          setPollNotice('')
+          setActiveJob((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  status: 'failed',
+                  stage: 'Backend restarted during indexing.',
+                  error:
+                    'The backend restarted and cleared this in-progress indexing job. Click Retry to index the repository again.',
+                }
+              : null,
+          )
+          await fetchRepositories(true)
+          return
+        }
+
+        pollFailuresRef.current += 1
+        const attempts = pollFailuresRef.current
+
+        if (attempts < MAX_POLL_FAILURES) {
+          const backoffMs = Math.min(5000, 1500 + attempts * 600)
+          setPollNotice(
+            `Temporarily unable to reach the backend while it wakes up or restarts. Retrying status check (${attempts} of ${MAX_POLL_FAILURES})...`,
+          )
+          scheduleNext(backoffMs)
+          return
+        }
+
+        stopPolling()
+        setPollNotice('')
+        setActiveJob((prev) =>
+          prev
+            ? {
+                ...prev,
+                status: 'failed',
+                stage: 'Connection lost during indexing.',
+                error:
+                  'Lost connection to the backend during indexing. The service may have restarted or timed out. Click Retry to try again.',
+              }
+            : null,
+        )
       }
     }
-  }, [activeJob?.id, activeJob?.status, fetchRepositories])
+
+    scheduleNext(1200)
+
+    return () => {
+      cancelled = true
+      stopPolling()
+    }
+  }, [activeJob?.id, activeJob?.status, fetchRepositories, stopPolling])
 
   const handleUploadZip = async (file) => {
+    setPollNotice('')
+    pollFailuresRef.current = 0
+    setLastSubmission({ type: 'zip', file })
     const job = await api.uploadZip(file)
     setActiveJob(job)
     setActiveRepoId(job.id)
@@ -137,10 +216,22 @@ export default function App() {
   }
 
   const handleIngestGitHub = async (url, branch) => {
+    setPollNotice('')
+    pollFailuresRef.current = 0
+    setLastSubmission({ type: 'github', url: url.trim(), branch: (branch || '').trim() })
     const job = await api.ingestGitHub(url, branch)
     setActiveJob(job)
     setActiveRepoId(job.id)
     await fetchRepositories(true)
+  }
+
+  const handleRetryLastJob = async () => {
+    if (!lastSubmission) return
+    if (lastSubmission.type === 'github') {
+      await handleIngestGitHub(lastSubmission.url, lastSubmission.branch)
+    } else if (lastSubmission.type === 'zip' && lastSubmission.file) {
+      await handleUploadZip(lastSubmission.file)
+    }
   }
 
   const handleDeleteRepo = async (repoId) => {
@@ -153,6 +244,7 @@ export default function App() {
       })
       if (activeJob && activeJob.id === repoId) {
         setActiveJob(null)
+        setPollNotice('')
       }
       await fetchRepositories(true)
     } catch (err) {
@@ -222,8 +314,13 @@ export default function App() {
         <AnalyzerPage
           onUploadZip={handleUploadZip}
           onIngestGitHub={handleIngestGitHub}
+          onRetryJob={lastSubmission ? handleRetryLastJob : null}
           activeJob={activeJob}
-          onClearJob={() => setActiveJob(null)}
+          pollNotice={pollNotice}
+          onClearJob={() => {
+            setActiveJob(null)
+            setPollNotice('')
+          }}
           onOpenChat={(id) => {
             setActiveRepoId(id)
             navigate('chat')
