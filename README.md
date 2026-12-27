@@ -81,7 +81,25 @@ flowchart LR
 
 *Floating burgundy glass navigation, soft blush pink outer canvas, deep burgundy hero card with cream to peach gradient typography, primary **Analyze Your Repository** and **Explore Features** actions, and an abstract copper glass orb with floating citation cards.*
 
-> Additional screenshots (Repository Analyzer, AI Chat Workspace, Project Insights, and Mobile view) can be added to `docs/screenshots/` and embedded here as they are captured.
+### Product Tour
+
+| Core Capabilities | Repository Analyzer |
+| :---: | :---: |
+| ![Codebase AI core capabilities cards](docs/screenshots/tagline-reveal.png) | ![Codebase AI repository analyzer](docs/screenshots/analyzer.png) |
+| *Frosted blush glass cards outlining exact file and line citations, local vector persistence, safe non executing ingestion, and honest retrieval boundaries.* | *ZIP upload and public GitHub ingestion with live indexing status showing `sindresorhus/is-plain-obj` ready (`9` files, `9` chunks) backed by `faiss` and `gemini-3.5-flash-lite`.* |
+
+| AI Chat Workspace | Project Insights |
+| :---: | :---: |
+| ![Codebase AI chat workspace with source preview](docs/screenshots/chat-workspace.png) | ![Codebase AI project insights](docs/screenshots/insights.png) |
+| *Grounded `gemini-3.5-flash-lite` response citing `readme.md`, `index.d.ts`, and `package.json`, paired with the deep espresso wine source preview panel (`readme.md · Lines 1–46`).* | *Measured file, chunk (`gemini-embedding-001`), line, and language statistics alongside a Gemini generated architecture summary, language bars, and largest indexed files.* |
+
+### Mobile Responsive View
+
+<p align="center">
+  <img src="docs/screenshots/mobile-view.png" alt="Codebase AI mobile responsive landing view" width="320" />
+</p>
+
+<p align="center"><em>Compact mobile landing hero with floating glass header toggle, readable typography, and stacked action buttons.</em></p>
 
 ---
 
